@@ -4,7 +4,8 @@ let allPrograms = [];
 let lastFiltered = [];
 let currentView = 'list';
 let mapInstance = null;
-let calendarState = { year: 2026, month: 5 };
+// The month the calendar opens on; init() sets it from the data (CampLib.calendarStart).
+let calendarState = { year: new Date().getFullYear(), month: new Date().getMonth() };
 let currentProgram = null;
 
 /** Ordered list of program `uid` values selected for CSV export */
@@ -13,15 +14,12 @@ let exportSelectionOrder = [];
 const TODAY = new Date().toISOString().slice(0, 10);
 
 function isPast(p) {
-  if (p.endDate) return p.endDate < TODAY;
-  if (p.startDate) return p.startDate < TODAY;
-  return false;
+  return CampLib.isPast(p, TODAY);
 }
 
-function programYear(p) {
-  const d = p.endDate || p.startDate;
-  return d ? d.slice(0, 4) : null;
-}
+// uid -> 'current' | 'lastSeason' | 'hidden', computed once in init()
+let visibility = new Map();
+
 // Org lookup keyed by orgId, populated synchronously from data.js ORGANIZATIONS
 const orgMap = new Map(
   (typeof ORGANIZATIONS !== 'undefined' ? ORGANIZATIONS : []).map(o => [o.orgId, o])
@@ -37,10 +35,8 @@ let activeFilters = {
   maxCost: '',
   scholarship: '',
   county: '',
-  stars: '',
-  status: '',
-  data: '',
-  showPast: false
+  date: '',
+  showOlder: false
 };
 
 // ===== DOM References =====
@@ -53,9 +49,12 @@ const filterWeek = document.getElementById('filterWeek');
 const filterMaxCost = document.getElementById('filterMaxCost');
 const filterScholarship = document.getElementById('filterScholarship');
 const filterCounty = document.getElementById('filterCounty');
-const filterStars = document.getElementById('filterStars');
-const filterStatus = document.getElementById('filterStatus');
-const filterShowPast = document.getElementById('filterShowPast');
+// Camps page only. Once some organizations have posted the newest season, the list shows only that
+// season by default and this checkbox brings back the older listings that have nothing newer yet.
+const filterShowOlder = document.getElementById('filterShowOlder');
+let newestSeason = null;
+let seasonMixed = false;
+let lastSeasonNoticeYear = null;
 const filterDate = document.getElementById('filterDate');
 
 const labelType = document.getElementById('labelType');
@@ -64,17 +63,14 @@ const labelCity = document.getElementById('labelCity');
 const labelSubject = document.getElementById('labelSubject');
 const labelWeek = document.getElementById('labelWeek');
 const labelCounty = document.getElementById('labelCounty');
-const labelStars = document.getElementById('labelStars');
-const labelStatus = document.getElementById('labelStatus');
 const labelMaxCost = document.getElementById('labelMaxCost');
 const labelScholarship = document.getElementById('labelScholarship');
 
 const groupCounty = document.getElementById('groupCounty');
-const groupStars = document.getElementById('groupStars');
-const groupStatus = document.getElementById('groupStatus');
 
 const cardsGrid = document.getElementById('cardsGrid');
 const resultsCount = document.getElementById('resultsCount');
+const seasonNotice = document.getElementById('seasonNotice');
 const noResults = document.getElementById('noResults');
 const noResultsTitle = document.getElementById('noResultsTitle');
 const noResultsHint = document.getElementById('noResultsHint');
@@ -101,8 +97,6 @@ const categoryUiConfig = {
     subjectAny: 'All Activities',
     weekLabel: 'Week',
     countyLabel: 'County',
-    starsLabel: 'STARS Rating',
-    statusLabel: 'Status',
     maxCostLabel: 'Max Cost (weekly)',
     scholarshipLabel: 'Financial Aid',
     emptyTitle: 'No camps found',
@@ -120,12 +114,10 @@ const categoryUiConfig = {
     subjectAny: 'All Tags',
     weekLabel: 'Week',
     countyLabel: 'County',
-    starsLabel: 'STARS Rating',
-    statusLabel: 'Status',
     maxCostLabel: 'Max Cost (weekly)',
     scholarshipLabel: 'Financial Aid',
     emptyTitle: 'No afterschool programs found',
-    emptyHint: 'Try broadening county, rating, or status filters to see more options.'
+    emptyHint: 'Try broadening the grade, city or county filters to see more options.'
   },
 };
 
@@ -227,8 +219,6 @@ function applyCategoryUiText() {
   if (labelSubject) labelSubject.textContent = ui.subjectLabel;
   if (labelWeek) labelWeek.textContent = ui.weekLabel;
   if (labelCounty) labelCounty.textContent = ui.countyLabel;
-  if (labelStars) labelStars.textContent = ui.starsLabel;
-  if (labelStatus) labelStatus.textContent = ui.statusLabel;
   if (labelMaxCost) labelMaxCost.textContent = ui.maxCostLabel;
   if (labelScholarship) labelScholarship.textContent = ui.scholarshipLabel;
   if (noResultsTitle) noResultsTitle.textContent = ui.emptyTitle;
@@ -260,11 +250,20 @@ function populateDropdown(selectEl, values, firstLabel) {
   });
 }
 
+// False for listings the season rules keep off the page: ones replaced by a newer listing, and
+// prior years' listings while "Show prior years' listings" is unticked.
+function seasonVisible(p) {
+  if (visibility.get(p.uid) === 'hidden') return false;
+  if (seasonMixed && !activeFilters.showOlder && CampLib.seasonYear(p) !== newestSeason) return false;
+  return true;
+}
+
+// Offers only the weeks of listings that can currently be shown; drops a chosen week that is no longer offered.
 function populateWeekDropdown(programs) {
   resetFilterOptions(filterWeek, 'Any Week');
   const mondaySet = new Set();
   programs.forEach(p => {
-    if (!p.startDate) return;
+    if (!p.startDate || !seasonVisible(p)) return;
     const d = parseDate(p.startDate);
     if (!d) return;
     mondaySet.add(toIso(getMondayOfWeek(d)));
@@ -275,6 +274,8 @@ function populateWeekDropdown(programs) {
     opt.textContent = fmtWeekOption(iso);
     filterWeek.appendChild(opt);
   });
+  if (!mondaySet.has(activeFilters.week)) activeFilters.week = '';
+  filterWeek.value = activeFilters.week;
 }
 
 function updateFilterVisibility() {
@@ -286,8 +287,6 @@ function updateFilterVisibility() {
   show(filterMaxCost.closest('.filter-group'), isCamp);
   show(filterScholarship.closest('.filter-group'), isCamp);
   show(groupCounty, isProvider);
-  show(groupStars, isProvider);
-  show(groupStatus, isProvider);
 
   // camps only filtering for now
   const groupDate = document.getElementById('groupDate');
@@ -302,21 +301,17 @@ function populateFiltersForCategory() {
   const cities = [...new Set(programs.map(p => p.city).filter(Boolean))].sort();
   const subjects = [...new Set(programs.flatMap(p => p.subjects || []).filter(Boolean))].sort();
   const counties = [...new Set(programs.map(p => p.county).filter(Boolean))].sort();
-  const stars = [...new Set(programs.map(p => p.starsLevel).filter(Boolean))].sort();
 
   populateDropdown(filterType, types, ui.typeAny);
   populateDropdown(filterCity, cities, ui.cityAny);
   populateDropdown(filterSubject, subjects, ui.subjectAny);
   populateDropdown(filterCounty, counties, 'All Counties');
-  populateDropdown(filterStars, stars, 'Any Rating');
   populateWeekDropdown(programs);
 
   filterType.value = activeFilters.type;
   filterCity.value = activeFilters.city;
   filterSubject.value = activeFilters.subject;
   filterCounty.value = activeFilters.county;
-  filterStars.value = activeFilters.stars;
-  filterStatus.value = activeFilters.status;
   filterWeek.value = activeFilters.week;
 }
 
@@ -325,7 +320,7 @@ function applyFilters() {
   const isCamp = activeCategory === 'camp';
 
   let results = categoryPrograms().filter(p => {
-    if (!activeFilters.showPast && isPast(p)) return false;
+    if (!seasonVisible(p)) return false;
 
     if (search) {
       const haystack = [
@@ -361,8 +356,6 @@ function applyFilters() {
       }
     } else {
       if (activeFilters.county && p.county !== activeFilters.county) return false;
-      if (activeFilters.stars && p.starsLevel !== activeFilters.stars) return false;
-      if (activeFilters.status && p.referralStatus !== activeFilters.status) return false;
     }
 
     return true;
@@ -410,7 +403,7 @@ function clearExportSelection() {
 
 function refreshExportUiForUid(uid) {
   if (currentView === 'list') {
-    const card = cardsGrid.querySelector(`article.program-card[data-export-uid="${uid}"]`);
+    const card = cardsGrid.querySelector(`article.program-card[data-export-uid="${CSS.escape(uid)}"]`);
     if (card) {
       const cb = card.querySelector('.card-export-checkbox');
       const sel = isExportSelected(uid);
@@ -502,7 +495,7 @@ function downloadExportCsv() {
     if (!p) return;
   
     const subjects = (p.subjects || []).join('; ');
-    const address = `${p.address}, ${p.city}, ${p.county}, ${p.state} ${p.zip}`;
+    const address = CampLib.formatAddress(p);
     const hoursParts = (p.hours || '').split(/\s*[–\-]\s*/);
     const startTime  = p.startTime || (hoursParts[0] || '').trim();
     const endTime    = p.endTime   || (hoursParts[1] || '').trim();
@@ -575,7 +568,7 @@ function renderCards(programs) {
       ? '<span class="free-badge">Free (Federally Funded)</span>'
       : (!p.cost || p.cost === 0)
         ? '<span class="free-badge">Contact for pricing</span>'
-        : `<span>${formatCost(p.cost, p.costPeriod)}</span>`;
+        : `<span>${CampLib.escapeHtml(formatCost(p.cost, p.costPeriod))}</span>`;
 
     const scholarshipHtml = p.scholarshipAvailable
       ? '<span class="scholarship-badge">Aid Available</span>'
@@ -592,17 +585,18 @@ function renderCards(programs) {
           return `<span class="reg-opens-badge">Reg opens ${MONTH_ABBR[next.getMonth()]} ${next.getDate()}</span>`;
         })();
 
-    const subjectTags = (p.subjects || []).slice(0, 3).map(s => `<span class="tag">${s}</span>`).join('');
+    const subjectTags = (p.subjects || []).slice(0, 3).map(s => `<span class="tag">${CampLib.escapeHtml(s)}</span>`).join('');
     const locationText = [p.city, p.state].filter(Boolean).join(', ') || 'Vermont';
     const gradesText = (p.gradesMin && p.gradesMax)
       ? `Grades ${p.gradesMin}-${p.gradesMax}`
       : (p.ageMin !== null && p.ageMax !== null ? `Ages ${p.ageMin}-${p.ageMax}` : '');
 
+    const site = CampLib.safeUrl(p.website);
     const weekBadgeHtml = p.startDate
       ? `<span class="week-badge">${fmtWeekRange(p.startDate, p.endDate)}</span>`
       : '';
 
-    const pYear = past ? programYear(p) : null;
+    const pYear = past ? CampLib.seasonYear(p) : null;
     const yearChipHtml = pYear
       ? `<span class="year-chip">${pYear}</span>`
       : '';
@@ -610,31 +604,30 @@ function renderCards(programs) {
     card.innerHTML = `
       <div class="card-header">
         <div class="card-header-top">
-          <span class="card-type-badge ${badgeClass}">${p.type}</span>
+          <span class="card-type-badge ${badgeClass}">${CampLib.escapeHtml(p.type)}</span>
           ${yearChipHtml}${weekBadgeHtml}
         </div>
-        <div class="card-title">${p.name}</div>
-        <div class="card-org">${p.organization || ''}</div>
+        <div class="card-title">${CampLib.escapeHtml(p.name)}</div>
+        <div class="card-org">${CampLib.escapeHtml(p.organization)}</div>
       </div>
       <div class="card-body">
-        <p class="card-description">${p.description || ''}</p>
+        <p class="card-description">${CampLib.escapeHtml(p.description)}</p>
         <div class="card-meta">
-          <div class="meta-item"><span class="meta-icon">📍</span><span class="meta-value">${locationText}</span></div>
-          ${p.county ? `<div class="meta-item"><span class="meta-icon">🧭</span><span class="meta-value">${p.county} County</span></div>` : ''}
-          ${gradesText ? `<div class="meta-item"><span class="meta-icon">🎓</span><span class="meta-value">${gradesText}</span></div>` : ''}
-          ${p.hours ? `<div class="meta-item"><span class="meta-icon">🕐</span><span class="meta-value">${p.hours}</span></div>` : ''}
+          <div class="meta-item"><span class="meta-icon">📍</span><span class="meta-value">${CampLib.escapeHtml(locationText)}</span></div>
+          ${p.county ? `<div class="meta-item"><span class="meta-icon">🧭</span><span class="meta-value">${CampLib.escapeHtml(p.county)} County</span></div>` : ''}
+          ${gradesText ? `<div class="meta-item"><span class="meta-icon">🎓</span><span class="meta-value">${CampLib.escapeHtml(gradesText)}</span></div>` : ''}
+          ${p.hours ? `<div class="meta-item"><span class="meta-icon">🕐</span><span class="meta-value">${CampLib.escapeHtml(p.hours)}</span></div>` : ''}
           <div class="meta-item"><span class="meta-icon">💰</span><span class="meta-value">${costDisplay} ${scholarshipHtml}</span></div>
-          ${p.starsLevel ? `<div class="meta-item"><span class="meta-icon">⭐</span><span class="meta-value">${p.starsLevel}</span></div>` : ''}
         </div>
         <div class="tags">${subjectTags}</div>
       </div>
       <div class="card-footer">
         <label class="card-export-label">
-          <input type="checkbox" class="card-export-checkbox" data-uid="${p.uid}" ${exportSel ? 'checked' : ''} aria-label="Save program for export" />
+          <input type="checkbox" class="card-export-checkbox" data-uid="${CampLib.escapeHtml(p.uid)}" ${exportSel ? 'checked' : ''} aria-label="Save program for export" />
           <span>Save for export</span>
         </label>
-        <button type="button" class="btn-details" data-id="${p.uid}">View Details</button>
-        ${p.website ? `<a class="btn-website" href="${p.website}" target="_blank" rel="noopener noreferrer">Visit Website</a>` : ''}
+        <button type="button" class="btn-details" data-id="${CampLib.escapeHtml(p.uid)}">View Details</button>
+        ${site ? `<a class="btn-website" href="${CampLib.escapeHtml(site)}" target="_blank" rel="noopener noreferrer">Visit Website</a>` : ''}
         ${registrationHtml}
       </div>
     `;
@@ -713,7 +706,7 @@ function renderCalendar(programs) {
     html += `<div class="cal-day-num">${day}</div>`;
     dayProgs.slice(0, 3).forEach(p => {
       const label = p.name.length > 22 ? `${p.name.slice(0, 22)}...` : p.name;
-      html += `<button class="cal-camp-badge" data-id="${p.uid}" title="${p.name}">${label}</button>`;
+      html += `<button class="cal-camp-badge" data-id="${CampLib.escapeHtml(p.uid)}" title="${CampLib.escapeHtml(p.name)}">${CampLib.escapeHtml(label)}</button>`;
     });
     if (dayProgs.length > 3) html += `<span class="cal-more">+${dayProgs.length - 3} more</span>`;
     html += '</div>';
@@ -737,33 +730,35 @@ function renderCalendar(programs) {
 }
 
 // ===== Map =====
-const CITY_COORDS = {
-  'Burlington': [44.4759, -73.2121],
-  'South Burlington': [44.4667, -73.1710],
-  'Winooski': [44.4918, -73.1873],
-  'Shelburne': [44.3762, -73.2293],
-  'Williston': [44.4270, -73.0618],
-  'Essex': [44.4918, -73.1124],
-  'Essex Junction': [44.4918, -73.1124],
-  'Colchester': [44.5454, -73.1543],
-  'Milton': [44.6078, -73.1076],
-  'Richmond': [44.4040, -72.9996],
-  'Hinesburg': [44.3351, -73.1152],
-  'Charlotte': [44.3090, -73.2565],
-  'St Albans': [44.8117, -73.0832],
-  'St. Albans': [44.8117, -73.0832],
-  'Montpelier': [44.2601, -72.5754],
-  'Middlebury': [44.0145, -73.1673],
-  'Brattleboro': [42.8509, -72.5579],
-  'Rutland': [43.6106, -72.9726],
-  'St Johnsbury': [44.4196, -72.0162],
-  'St. Johnsbury': [44.4196, -72.0162],
-  'White River Junction': [43.6493, -72.3193]
-};
-
 const VT_BOUNDS = [[42.73, -73.44], [45.02, -71.46]];
 
+function updateMapUnplacedNote(programs) {
+  const townCoords = typeof TOWN_COORDS !== 'undefined' ? TOWN_COORDS : {};
+  const unplaced = programs.filter(p => !p.city || !townCoords[p.city]).length;
+  const note = document.getElementById('mapUnplacedNote');
+  if (unplaced > 0) {
+    note.textContent = unplaced === 1
+      ? '1 result has no mapped town and is not shown on the map.'
+      : `${unplaced} results have no mapped town and are not shown on the map.`;
+    note.style.display = '';
+  } else {
+    note.style.display = 'none';
+  }
+}
+
+// Update the note right away (it does not need Leaflet's layout), then draw the map.
+function scheduleMapRender() {
+  updateMapUnplacedNote(lastFiltered);
+  // Double RAF: ensures Leaflet container has real pixel dimensions before rendering
+  requestAnimationFrame(() => requestAnimationFrame(() => renderMap(lastFiltered)));
+}
+
 function renderMap(programs) {
+  const townCoords = typeof TOWN_COORDS !== 'undefined' ? TOWN_COORDS : {};
+  updateMapUnplacedNote(programs);
+
+  if (typeof L === 'undefined') return;
+
   if (!mapInstance) {
     mapInstance = L.map('mapContainer', {
       maxBounds: VT_BOUNDS,
@@ -789,7 +784,7 @@ function renderMap(programs) {
   });
 
   Object.entries(cityGroups).forEach(([city, progs]) => {
-    const coords = CITY_COORDS[city];
+    const coords = townCoords[city];
     if (!coords) return;
 
     const radius = Math.min(8 + progs.length * 1.6, 30);
@@ -801,11 +796,11 @@ function renderMap(programs) {
       weight: 2
     });
 
-    const list = progs.slice(0, 8).map(p => `<li><a href="#" data-id="${p.uid}" style="color:#2a7d4f;font-weight:600;">${p.name}</a></li>`).join('');
+    const list = progs.slice(0, 8).map(p => `<li><a href="#" data-id="${CampLib.escapeHtml(p.uid)}" style="color:#2a7d4f;font-weight:600;">${CampLib.escapeHtml(p.name)}</a></li>`).join('');
     const more = progs.length > 8 ? `<li style="color:#6c757d;font-size:0.8rem;">+${progs.length - 8} more...</li>` : '';
 
     marker.bindPopup(`
-      <strong style="font-size:0.95rem;">${city}</strong>
+      <strong style="font-size:0.95rem;">${CampLib.escapeHtml(city)}</strong>
       <span style="color:#6c757d;font-size:0.8rem;"> - ${progs.length} result${progs.length !== 1 ? 's' : ''}</span>
       <ul style="margin:0.4rem 0 0;padding-left:1rem;font-size:0.85rem;">${list}${more}</ul>
     `);
@@ -908,12 +903,13 @@ function openModal(p) {
 
   const tagsContainer = document.getElementById('modalSubjects');
   tagsContainer.innerHTML = (p.subjects || []).length
-    ? p.subjects.map(s => `<span class="tag">${s}</span>`).join('')
+    ? p.subjects.map(s => `<span class="tag">${CampLib.escapeHtml(s)}</span>`).join('')
     : '<span style="color:var(--gray-600);font-size:0.85rem;">No tags available</span>';
 
   const websiteLink = document.getElementById('modalWebsiteLink');
-  if (p.website) {
-    websiteLink.href = p.website;
+  const site = CampLib.safeUrl(p.website);
+  if (site) {
+    websiteLink.href = site;
     websiteLink.style.display = '';
   } else {
     websiteLink.style.display = 'none';
@@ -935,9 +931,9 @@ function openModal(p) {
       const org = orgMap.get(p.orgId);
       const orgLabel = org ? org.name : (p.orgName || 'this organization');
       orgSection.innerHTML = `
-        <h4 class="modal-org-heading">More from ${orgLabel}</h4>
+        <h4 class="modal-org-heading">More from ${CampLib.escapeHtml(orgLabel)}</h4>
         <ul class="modal-org-list">
-          ${siblings.slice(0, 6).map(q => `<li><button class="modal-org-link" data-uid="${q.uid}">${q.name}</button></li>`).join('')}
+          ${siblings.slice(0, 6).map(q => `<li><button class="modal-org-link" data-uid="${CampLib.escapeHtml(q.uid)}">${CampLib.escapeHtml(q.name)}</button></li>`).join('')}
           ${siblings.length > 6 ? `<li class="modal-org-more">+${siblings.length - 6} more</li>` : ''}
         </ul>`;
       orgSection.querySelectorAll('.modal-org-link').forEach(btn => {
@@ -978,8 +974,7 @@ function switchView(view) {
 
   if (view === 'list') renderCards(lastFiltered);
   else if (view === 'calendar') renderCalendar(lastFiltered);
-  // Double RAF: ensures Leaflet container has real pixel dimensions before rendering
-  else requestAnimationFrame(() => requestAnimationFrame(() => renderMap(lastFiltered)));
+  else scheduleMapRender();
 }
 
 function update() {
@@ -989,8 +984,7 @@ function update() {
 
   if (currentView === 'list') renderCards(lastFiltered);
   else if (currentView === 'calendar') renderCalendar(lastFiltered);
-  // Double RAF: ensures Leaflet container has real pixel dimensions before rendering
-  else requestAnimationFrame(() => requestAnimationFrame(() => renderMap(lastFiltered)));
+  else scheduleMapRender();
 }
 
 function clearAllFilters() {
@@ -1004,9 +998,8 @@ function clearAllFilters() {
     maxCost: '',
     scholarship: '',
     county: '',
-    stars: '',
     date: '',
-    status: ''
+    showOlder: false
   };
 
   searchInput.value = '';
@@ -1018,11 +1011,10 @@ function clearAllFilters() {
   filterMaxCost.value = '';
   filterScholarship.value = '';
   filterCounty.value = '';
-  filterStars.value = '';
-  filterStatus.value = '';
-  filterDate.value = '';
-  filterShowPast.checked = false;
-  activeFilters.showPast = false;
+  if (filterDate) filterDate.value = '';
+  if (filterShowOlder) filterShowOlder.checked = false;
+  populateWeekDropdown(categoryPrograms());
+  updateSeasonNotice();
 }
 
 // ===== Event Listeners =====
@@ -1035,9 +1027,12 @@ filterWeek.addEventListener('change', e => { activeFilters.week = e.target.value
 filterMaxCost.addEventListener('change', e => { activeFilters.maxCost = e.target.value; update(); });
 filterScholarship.addEventListener('change', e => { activeFilters.scholarship = e.target.value; update(); });
 filterCounty.addEventListener('change', e => { activeFilters.county = e.target.value; update(); });
-filterStars.addEventListener('change', e => { activeFilters.stars = e.target.value; update(); });
-filterStatus.addEventListener('change', e => { activeFilters.status = e.target.value; update(); });
-filterShowPast.addEventListener('change', e => { activeFilters.showPast = e.target.checked; update(); });
+if (filterShowOlder) filterShowOlder.addEventListener('change', e => {
+  activeFilters.showOlder = e.target.checked;
+  populateWeekDropdown(categoryPrograms());
+  updateSeasonNotice();
+  update();
+});
 
 btnClearSearch.addEventListener('click', () => {
   searchInput.value = '';
@@ -1051,10 +1046,12 @@ btnReset.addEventListener('click', () => {
   update();
 });
 
-filterDate.addEventListener('change', e => {
-  activeFilters.date = e.target.value; // back to "YYYY-MM-DD" when cleared
-  update();
-});
+if (filterDate) {
+  filterDate.addEventListener('change', e => {
+    activeFilters.date = e.target.value; // back to "YYYY-MM-DD" when cleared
+    update();
+  });
+}
 
 modalClose.addEventListener('click', closeModal);
 document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
@@ -1140,13 +1137,74 @@ function filterCampsByDate(programs, selectedDateString) {
 
 
 // ===== Boot =====
+function formatRegDate(iso) {
+  const [, m, d] = iso.split('-').map(Number);
+  return `${MONTH_ABBR[m - 1]} ${d}`;
+}
+
+function renderRegSoon() {
+  const el = document.getElementById('regSoon');
+  if (!el) return;
+  const orgs = typeof ORGANIZATIONS !== 'undefined' ? ORGANIZATIONS : [];
+  const list = CampLib.registrationList(orgs, TODAY);
+  if (!list.length) return;
+  const esc = CampLib.escapeHtml;
+  const LIMIT = 8;
+  const row = (r, i) => {
+    const site = CampLib.safeUrl(r.website);
+    const name = site
+      ? `<a href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(r.name)}</a>`
+      : esc(r.name);
+    const dates = [
+      r.openNow ? '<span class="reg-soon-open">Open now</span>' : '',
+      r.early ? `<span>Early: ${esc(formatRegDate(r.early))}</span>` : '',
+      r.opens ? `<span>Opens ${esc(formatRegDate(r.opens))}</span>` : '',
+    ].join('');
+    const note = r.notes ? `<span class="reg-soon-note">${esc(r.notes)}</span>` : '';
+    return `<li class="reg-soon-item${i >= LIMIT ? ' hidden' : ''}"><strong>${name}</strong>${dates}${note}</li>`;
+  };
+  el.innerHTML = `<h2 class="reg-soon-title">Registration opening soon</h2>
+    <ul class="reg-soon-list">${list.map(row).join('')}</ul>
+    ${list.length > LIMIT ? `<button type="button" class="reg-soon-more">Show all ${list.length}</button>` : ''}`;
+  const more = el.querySelector('.reg-soon-more');
+  if (more) more.addEventListener('click', () => {
+    el.querySelectorAll('.reg-soon-item.hidden').forEach(li => li.classList.remove('hidden'));
+    more.remove();
+  });
+  el.classList.remove('hidden');
+}
+
+// The last-season notice only makes sense while last season's listings are on screen.
+function updateSeasonNotice() {
+  const show = lastSeasonNoticeYear && (!seasonMixed || activeFilters.showOlder);
+  if (show) seasonNotice.textContent = `Listings marked ${lastSeasonNoticeYear} are last season's, shown for reference until that camp posts new dates.`;
+  seasonNotice.classList.toggle('hidden', !show);
+}
+
 function init() {
   allPrograms = typeof PROGRAMS !== 'undefined' ? PROGRAMS : [];
+  visibility = CampLib.defaultVisibility(categoryPrograms(), TODAY);
+  lastSeasonNoticeYear = CampLib.lastSeasonYear(categoryPrograms(), visibility);
+  // When the list mixes the newest season with older listings, show only the newest by default
+  // and offer a checkbox to bring the older ones back.
+  newestSeason = CampLib.newestSeason(categoryPrograms());
+  const shown = categoryPrograms().filter(p => visibility.get(p.uid) !== 'hidden');
+  seasonMixed = Boolean(filterShowOlder && newestSeason
+    && shown.some(p => CampLib.seasonYear(p) === newestSeason)
+    && shown.some(p => CampLib.seasonYear(p) !== newestSeason));
+  if (seasonMixed) {
+    document.getElementById('showOlderGroup').classList.remove('hidden');
+  }
+  updateSeasonNotice();
+  calendarState = CampLib.calendarStart(categoryPrograms(), TODAY);
   applyCategoryUiText();
   updateFilterVisibility();
   populateFiltersForCategory();
   update();
   renderExportPanel();
+  renderRegSoon();
+  if (location.hash === '#map') switchView('map');
+  else if (location.hash === '#calendar') switchView('calendar');
 }
 
 init();

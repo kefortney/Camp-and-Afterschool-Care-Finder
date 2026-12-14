@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Summer Camps – Camp &amp; Afterschool Care Finder</title>
   <meta name="description" content="Find summer camps for K–12 students in Vermont. Filter by grade, subject, cost, location, and more." />
@@ -24,6 +25,8 @@
 
     <div class="finder-layout">
     <div class="finder-primary">
+
+    <section id="regSoon" class="reg-soon hidden" aria-label="Registration opening soon"></section>
 
     <!-- Search & Filter Panel -->
     <section class="filter-panel" aria-label="Search and filter programs">
@@ -108,22 +111,6 @@
           </select>
         </div>
 
-        <div class="filter-group" id="groupStars">
-          <label id="labelStars" for="filterStars">STARS Rating</label>
-          <select id="filterStars" aria-label="Filter by STARS rating">
-            <option value="">Any Rating</option>
-          </select>
-        </div>
-
-        <div class="filter-group" id="groupStatus">
-          <label id="labelStatus" for="filterStatus">Status</label>
-          <select id="filterStatus" aria-label="Filter by provider status">
-            <option value="">Any Status</option>
-            <option value="Active">Active</option>
-            <option value="Inactive">Inactive</option>
-          </select>
-        </div>
-
         <div class="filter-group">
           <label id="labelMaxCost" for="filterMaxCost">Max Cost (weekly equiv.)</label>
           <select id="filterMaxCost" aria-label="Filter by maximum cost">
@@ -144,14 +131,16 @@
           </select>
         </div>
 
-        <div class="filter-group filter-group-check">
-          <label class="filter-check-label" for="filterShowPast">
-            <input type="checkbox" id="filterShowPast" />
-            Include past programs
+        <div class="filter-group filter-group-check hidden" id="showOlderGroup">
+          <label class="filter-check-label" for="filterShowOlder">
+            <input type="checkbox" id="filterShowOlder" />
+            Show prior years' listings
           </label>
         </div>
       </div>
     </section>
+
+    <p id="seasonNotice" class="season-notice hidden"></p>
 
     <!-- Results Header -->
     <div class="results-header">
@@ -193,6 +182,7 @@
     <!-- Map View -->
     <div id="mapView" style="display:none;">
       <div id="mapContainer" class="map-container"></div>
+      <p id="mapUnplacedNote" class="calendar-undated-note cal-undated-note" style="display:none"></p>
     </div>
 
     </div>
@@ -321,6 +311,7 @@
   </footer>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="lib.js"></script>
   <script src="data.js"></script>
   <script src="app.js"></script>
   <script>window.NAV_PAGE = 'camps';</script>

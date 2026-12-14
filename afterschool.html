@@ -2,9 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Afterschool Programs – Camp &amp; Afterschool Care Finder</title>
-  <meta name="description" content="Find afterschool programs for K–12 students in Vermont. Filter by grade, county, organization, and more." />
+  <meta name="description" content="Free 21st Century Community Learning Center afterschool programs in Burlington and Winooski, Vermont. Filter by grade, city and county." />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -15,7 +16,7 @@
     <div class="page-hero-content">
       <span class="page-hero-icon">🎒</span>
       <h1>Afterschool Programs</h1>
-      <p>Find free and low-cost afterschool programs for Vermont students. Includes 21st Century Community Learning Centers and more.</p>
+      <p>Free afterschool programs at public schools in Burlington and Winooski, funded as 21st Century Community Learning Centers. Other Vermont afterschool programs are not listed yet.</p>
     </div>
   </div>
 
@@ -97,22 +98,6 @@
           </select>
         </div>
 
-        <div class="filter-group" id="groupStars">
-          <label id="labelStars" for="filterStars">STARS Rating</label>
-          <select id="filterStars" aria-label="Filter by STARS rating">
-            <option value="">Any Rating</option>
-          </select>
-        </div>
-
-        <div class="filter-group" id="groupStatus">
-          <label id="labelStatus" for="filterStatus">Status</label>
-          <select id="filterStatus" aria-label="Filter by provider status">
-            <option value="">Any Status</option>
-            <option value="Active">Active</option>
-            <option value="Inactive">Inactive</option>
-          </select>
-        </div>
-
         <div class="filter-group">
           <label id="labelMaxCost" for="filterMaxCost">Max Cost (weekly equiv.)</label>
           <select id="filterMaxCost" aria-label="Filter by maximum cost">
@@ -132,15 +117,10 @@
             <option value="yes">Aid Available</option>
           </select>
         </div>
-
-        <div class="filter-group filter-group-check">
-          <label class="filter-check-label" for="filterShowPast">
-            <input type="checkbox" id="filterShowPast" />
-            Include past programs
-          </label>
-        </div>
       </div>
     </section>
+
+    <p id="seasonNotice" class="season-notice hidden"></p>
 
     <!-- Results Header -->
     <div class="results-header">
@@ -182,6 +162,7 @@
     <!-- Map View -->
     <div id="mapView" style="display:none;">
       <div id="mapContainer" class="map-container"></div>
+      <p id="mapUnplacedNote" class="calendar-undated-note cal-undated-note" style="display:none"></p>
     </div>
 
     </div>
@@ -310,6 +291,7 @@
   </footer>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="lib.js"></script>
   <script src="data.js"></script>
   <script src="app.js"></script>
   <script>window.NAV_PAGE = 'afterschool';</script>
